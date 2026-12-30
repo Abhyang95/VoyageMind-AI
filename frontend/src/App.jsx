@@ -1013,12 +1013,13 @@ if (activeFavoriteId) {
         item?.trip ||
         item?.saved_trip ||
         null;
+     const tripId =
+     item?.trip_id ||
+     item?.id ||
+     savedTrip?.id ||
+     item?.saved_trip_id ||
+     null;
 
-      const tripId =
-        item?.trip_id ||
-        savedTrip?.id ||
-        item?.saved_trip_id ||
-        null;
 
       /*
        * If we already have the complete trip object,
