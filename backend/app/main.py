@@ -1,6 +1,9 @@
-from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
 import asyncio
+import json
+
+from fastapi import Depends, FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy.orm import Session
 from app.routes.auth import router as auth_router
 from pydantic import BaseModel, Field
 from typing import List
@@ -9,7 +12,9 @@ from app.routes.trips import router as trips_router
 
 from app.routes.favorites import router as favorites_router
 from app.schemas.trip import TripRequest
-from app.database import Base, engine
+from app.database import Base, engine, get_db
+from app.auth import get_current_user
+from app.models import User, Trip
 
 from ml.services.recommendation_service import (
     recommend_destinations,
@@ -112,15 +117,12 @@ app = FastAPI(
     description="Autonomous Multi-Agent Travel Intelligence Platform",
     version="1.0.0",
 )
-
 Base.metadata.create_all(bind=engine)
 
 app.include_router(auth_router)
 app.include_router(users_router)
 app.include_router(trips_router)
 app.include_router(favorites_router)
-
-
 # ============================================================
 # CORS
 # ============================================================
@@ -130,7 +132,6 @@ app.add_middleware(
     allow_origins=[
         "http://localhost:5173",
         "http://127.0.0.1:5173",
-        "https://voyage-mind-ai.vercel.app",
         "https://voyage-mind-ai-cd8x.vercel.app",
     ],
     allow_credentials=True,
@@ -168,8 +169,12 @@ def health():
 # ============================================================
 
 @app.post("/plan-trip")
-async def plan_trip(trip: TripRequest):
-    print("🔥 PLAN-TRIP REQUEST RECEIVED", flush=True)
+async def plan_trip(
+    trip: TripRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+
     # ========================================================
     # STEP 1 — DESTINATION AGENT
     # ========================================================
@@ -206,64 +211,19 @@ async def plan_trip(trip: TripRequest):
     )
 
     # ========================================================
-    # STEP 2 + STEP 3 + STEP 3.5
-    # WEATHER + PLACES + MEMORY
+    # STEP 2 + STEP 3
+    # WEATHER + PLACES
     # RUN IN PARALLEL
     # ========================================================
 
     print()
     print("=" * 70)
-    print("⚡ WEATHER + PLACES + MEMORY AGENTS")
+    print("⚡ WEATHER + PLACES AGENTS")
     print("=" * 70)
 
     print(
-        "⚡ Running Weather Agent + Places Agent + "
-        "Memory Retrieval in parallel..."
+        "⚡ Running Weather Agent + Places Agent in parallel..."
     )
-
-    # ========================================================
-    # USER MEMORY SETUP
-    # ========================================================
-
-    print()
-    print("🧠 Preparing User Memory Retrieval...")
-
-    # --------------------------------------------------------
-    # TEMPORARY USER ID
-    # --------------------------------------------------------
-
-    user_id = "user-1"
-
-    # ========================================================
-    # BUILD SEMANTIC MEMORY QUERY
-    # ========================================================
-
-    memory_query = (
-
-        f"Travel preferences for planning a trip to "
-        f"{trip.destination}. "
-
-        f"Interests: "
-        f"{', '.join(trip.interests)}. "
-
-        f"Budget: "
-        f"{trip.budget} {trip.currency}. "
-
-        f"Preferences: "
-
-        f"restaurant budget "
-        f"{trip.preferences.restaurant_budget}, "
-
-        f"walking preference "
-        f"{trip.preferences.walking_preference}, "
-
-        f"hotel preference "
-        f"{trip.preferences.hotel_preference}."
-    )
-
-    # ========================================================
-    # WEATHER AGENT
-    # ========================================================
 
     async def fetch_weather():
 
@@ -281,10 +241,6 @@ async def plan_trip(trip: TripRequest):
         )
 
         return result
-
-    # ========================================================
-    # PLACES AGENT
-    # ========================================================
 
     async def fetch_places():
 
@@ -315,68 +271,13 @@ async def plan_trip(trip: TripRequest):
         return result
 
     # ========================================================
-    # MEMORY RETRIEVAL
+    # RUN WEATHER + PLACES SIMULTANEOUSLY
     # ========================================================
 
-    async def fetch_memory():
-
-        print()
-        print("🧠 User Memory Retrieval started...")
-
-        result = await asyncio.to_thread(
-            search_memories,
-            user_id=user_id,
-            query=memory_query,
-            n_results=5,
-        )
-
-        print(
-            "✅ User Memory Retrieval completed."
-        )
-
-        return result
-
-    # ========================================================
-    # RUN WEATHER + PLACES + MEMORY SIMULTANEOUSLY
-    # ========================================================
-
-    weather, places, memory_result = await asyncio.gather(
+    weather, places = await asyncio.gather(
         fetch_weather(),
         fetch_places(),
-        fetch_memory(),
     )
-
-    # ========================================================
-    # EXTRACT USER MEMORIES
-    # ========================================================
-
-    user_memories = memory_result.get(
-        "memories",
-        [],
-    )
-
-    # ========================================================
-    # DISPLAY RETRIEVED MEMORIES
-    # ========================================================
-
-    if user_memories:
-
-        print(
-            f"✅ Retrieved "
-            f"{len(user_memories)} relevant memories:"
-        )
-
-        for item in user_memories:
-
-            print(
-                f"   • {item.get('memory')}"
-            )
-
-    else:
-
-        print(
-            "ℹ️ No relevant user memories found."
-        )
 
     # ========================================================
     # PLACES RESULT PROCESSING
@@ -455,6 +356,91 @@ async def plan_trip(trip: TripRequest):
         }
 
     # ========================================================
+    # STEP 3.5 — USER MEMORY RETRIEVAL
+    # ========================================================
+
+    print()
+    print("=" * 70)
+    print("🧠 USER MEMORY RETRIEVAL")
+    print("=" * 70)
+
+    # --------------------------------------------------------
+    # AUTHENTICATED USER ID
+    # --------------------------------------------------------
+
+    # ChromaDB stores user IDs as strings, while PostgreSQL
+    # uses the integer primary key from the authenticated user.
+    user_id = str(current_user.id)
+
+    # ========================================================
+    # BUILD SEMANTIC MEMORY QUERY
+    # ========================================================
+
+    memory_query = (
+
+        f"Travel preferences for planning a trip to "
+        f"{trip.destination}. "
+
+        f"Interests: "
+        f"{', '.join(trip.interests)}. "
+
+        f"Budget: "
+        f"{trip.budget} {trip.currency}. "
+
+        f"Preferences: "
+
+        f"restaurant budget "
+        f"{trip.preferences.restaurant_budget}, "
+
+        f"walking preference "
+        f"{trip.preferences.walking_preference}, "
+
+        f"hotel preference "
+        f"{trip.preferences.hotel_preference}."
+    )
+
+    # ========================================================
+    # SEARCH CHROMADB
+    # ========================================================
+
+    memory_result = search_memories(
+
+        user_id=user_id,
+
+        query=memory_query,
+
+        n_results=5,
+    )
+
+    user_memories = memory_result.get(
+        "memories",
+        [],
+    )
+
+    # ========================================================
+    # DISPLAY RETRIEVED MEMORIES
+    # ========================================================
+
+    if user_memories:
+
+        print(
+            f"✅ Retrieved "
+            f"{len(user_memories)} relevant memories:"
+        )
+
+        for item in user_memories:
+
+            print(
+                f"   • {item.get('memory')}"
+            )
+
+    else:
+
+        print(
+            "ℹ️ No relevant user memories found."
+        )
+
+    # ========================================================
     # STEP 4 — LANGGRAPH AUTONOMOUS TRAVEL WORKFLOW
     # ========================================================
 
@@ -483,6 +469,7 @@ async def plan_trip(trip: TripRequest):
     trip_data = trip.model_dump()
 
     initial_state = {
+        "saved_trip": None,
 
         "trip":
             trip_data,
@@ -639,6 +626,48 @@ async def plan_trip(trip: TripRequest):
                 f"   Error: "
                 f"{memory_save_result.get('error', 'Unknown error')}"
             )
+
+    # ========================================================
+    # STEP 6 — AUTOMATIC POSTGRESQL TRIP PERSISTENCE
+    # ========================================================
+
+    print()
+    print("=" * 70)
+    print("💾 POSTGRESQL TRIP PERSISTENCE")
+    print("=" * 70)
+
+    saved_trip = Trip(
+        user_id=current_user.id,
+        destination=trip.destination,
+        departure_date=trip.departure_date,
+        return_date=trip.return_date,
+        days=trip.days,
+        budget=trip.budget,
+        currency=trip.currency,
+        interests=json.dumps(trip.interests, ensure_ascii=False),
+        itinerary=json.dumps(
+            itinerary_result,
+            ensure_ascii=False,
+            default=str,
+        ),
+    )
+
+    try:
+        db.add(saved_trip)
+        db.commit()
+        db.refresh(saved_trip)
+
+        print(
+            f"✅ Trip saved successfully. Trip ID: {saved_trip.id}"
+        )
+
+    except Exception as error:
+        db.rollback()
+        print(
+            "❌ PostgreSQL trip persistence failed: "
+            f"{error}"
+        )
+        raise
 
     # ========================================================
     # LANGGRAPH WORKFLOW COMPLETED
@@ -805,18 +834,14 @@ async def plan_trip(trip: TripRequest):
 # TEST MEMORY ENDPOINT
 # ============================================================
 
-@app.get("/test-memory/{user_id}")
+@app.get("/test-memory")
 async def test_memory(
-    user_id: str,
     query: str,
+    current_user: User = Depends(get_current_user),
 ):
-
     memory_result = search_memories(
-
-        user_id=user_id,
-
+        user_id=str(current_user.id),
         query=query,
-
         n_results=5,
     )
 
