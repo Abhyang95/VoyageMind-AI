@@ -1301,13 +1301,12 @@ const groupedPlaces = useMemo(() => {
                                   )}
                                 </div>
 
-                                {activity.estimated_cost && (
-                                  <div className="activity-cost">
-                                    {
-                                      activity.estimated_cost
-                                    }
-                                  </div>
-                                )}
+                                {activity.estimated_cost &&
+  String(activity.estimated_cost).trim().toLowerCase() !== "not provided" && (
+    <div className="activity-cost">
+      {activity.estimated_cost}
+    </div>
+  )}
                               </div>
                             )
                           )}
